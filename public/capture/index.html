@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Watch Party Overlay - 画面キャプチャで色を取得</title>
+<style>
+  body { font: 15px/1.7 "Yu Gothic UI", "Meiryo", sans-serif; background: #15171c; color: #e8e8e8; margin: 0; padding: 32px; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; }
+  button { font: inherit; padding: 8px 18px; border-radius: 8px; border: 0; background: #3b6cf3; color: #fff; cursor: pointer; }
+  button.secondary { background: #444; }
+  .note { background: #22252c; padding: 12px 16px; border-radius: 8px; color: #bbb; font-size: 14px; }
+  #swatches { display: grid; grid-template-columns: repeat(3, 60px); gap: 6px; margin: 16px 0; }
+  #swatches div { height: 34px; border-radius: 6px; background: #000; }
+  #state { margin: 12px 0; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>画面キャプチャで色を取得（予備の方法）</h1>
+  <p class="note">
+    通常はブラウザ拡張機能が YouTube の映像から色を取得します。DRM保護された動画などで拡張機能が色を取得できない場合に、
+    このページで YouTube のタブ（またはウィンドウ）を選んで共有すると、色情報だけを計算してオーバーレイに送ります。<br>
+    映像はこのページ内で縮小・平均化されるだけで、どこにも送信・保存されません。音声は取得しません。<br>
+    このページ（タブ）は開いたままにしてください。
+  </p>
+  <p>
+    <button id="start">共有する画面・タブを選ぶ</button>
+    <button id="stop" class="secondary" disabled>停止</button>
+  </p>
+  <div id="state">停止中</div>
+  <div id="swatches">
+    <div data-k="topLeft"></div><div data-k="top"></div><div data-k="topRight"></div>
+    <div data-k="left"></div><div data-k="center"></div><div data-k="right"></div>
+    <div data-k="bottomLeft"></div><div data-k="bottom"></div><div data-k="bottomRight"></div>
+  </div>
+  <p class="note">設定画面の「アンビエントライト → 色の取得元」を「自動」か「画面キャプチャ」にしてください。</p>
+  <video id="video" muted playsinline></video>
+</main>
+<script src="/shared/client.js"></script>
+<script src="/shared/sampler.js"></script>
+<script>
+(() => {
+  const video = document.getElementById('video');
+  const state = document.getElementById('state');
+  const sampler = WPOSampler.createSampler();
+  let stream = null;
+  let config = null;
+  const SOURCE_ID = 'capture-' + Math.random().toString(36).slice(2, 8);
+
+  const conn = WPO.connect({
+    role: 'source',
+    kind: 'capture',
+    onMessage(msg) {
+      if (msg.type === 'config') config = msg.data;
+    },
+  });
+
+  function loop() {
+    const amb = config && config.ambient;
+    const fps = Math.max(1, Math.min(30, (amb && amb.sampleFps) || 15));
+    if (stream) {
+      const r = sampler.sample(video, { letterboxCrop: !amb || amb.letterboxCrop });
+      if (r.status === 'ok') {
+        conn.send({ type: 'colors', sourceId: SOURCE_ID, status: 'ok', data: r.colors });
+        for (const el of document.querySelectorAll('#swatches div')) {
+          const c = r.colors[el.dataset.k];
+          el.style.background = `rgb(${c[0]},${c[1]},${c[2]})`;
+        }
+        state.textContent = '色を取得中';
+      } else {
+        conn.send({ type: 'colors', sourceId: SOURCE_ID, status: r.status });
+        state.textContent = '映像を待っています…';
+      }
+    }
+    const interval = Math.round(1000 / fps);
+    if (interval !== currentInterval) {
+      currentInterval = interval;
+      ticker.postMessage(interval);
+    }
+  }
+  // 背景タブでもタイマーが間引かれないよう Worker で一定間隔を作る
+  const ticker = new Worker(URL.createObjectURL(new Blob(
+    ['let i;onmessage=(e)=>{clearInterval(i);i=setInterval(()=>postMessage(0),e.data)}'],
+    { type: 'text/javascript' })));
+  let currentInterval = 0;
+  ticker.onmessage = loop;
+
+  document.getElementById('start').onclick = async () => {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+    } catch (e) {
+      state.textContent = '共有がキャンセルされました';
+      return;
+    }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    stream.getVideoTracks()[0].addEventListener('ended', stop);
+    document.getElementById('start').disabled = true;
+    document.getElementById('stop').disabled = false;
+  };
+
+  function stop() {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+    conn.send({ type: 'source-gone', sourceId: SOURCE_ID });
+    state.textContent = '停止中';
+    document.getElementById('start').disabled = false;
+    document.getElementById('stop').disabled = true;
+  }
+  document.getElementById('stop').onclick = stop;
+  loop();
+})();
+</script>
+</body>
+</html>

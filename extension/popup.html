@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px/1.5 "Yu Gothic UI", "Meiryo", sans-serif; width: 280px; margin: 12px; color: #222; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #aaa; flex: none; }
+  .dot.ok { background: #2bb673; } .dot.warn { background: #f0a020; } .dot.ng { background: #e0434b; }
+  input { width: 80px; }
+  button { cursor: pointer; }
+  .err { color: #b00; font-size: 12px; }
+  a { color: #0a66c2; }
+</style>
+</head>
+<body>
+  <h1>YouTube Watch Party Overlay</h1>
+  <div class="row"><span id="dot" class="dot"></span><span id="state">確認中…</span></div>
+  <div class="row">YouTubeタブ: <span id="tabs">-</span></div>
+  <div id="err" class="err"></div>
+  <div class="row">サーバーのポート: <input id="port" type="number" min="1" max="65535"> <button id="save">保存</button></div>
+  <div class="row"><button id="reconnect">再接続</button> <a id="settings" href="#">設定画面を開く</a></div>
+  <script src="popup.js"></script>
+</body>
+</html>

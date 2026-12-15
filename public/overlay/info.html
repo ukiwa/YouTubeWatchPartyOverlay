@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Watch Party Overlay - 再生情報</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body.preview-bg { background: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%) 0 0 / 32px 32px; }
+  #root {
+    --w: 960px;
+    --font: sans-serif;
+    --weight: 700;
+    --title-size: 30px;
+    --time-size: 40px;
+    --text: #fff;
+    --sub: #ddd;
+    --outline: none;
+    --bar-h: 12px;
+    --bar-r: 6px;
+    --bar-fill: #f35;
+    --bar-bg: rgba(255,255,255,.25);
+    --panel-bg: transparent;
+    --panel-pad: 0px;
+    --panel-r: 0px;
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; justify-content: flex-start;
+    padding: 24px; box-sizing: border-box;
+    font-family: var(--font); font-weight: var(--weight); color: var(--text);
+    transition: opacity .4s;
+  }
+  #root.align-left { align-items: flex-start; }
+  #root.align-center { align-items: center; }
+  #root.align-right { align-items: flex-end; }
+  #root.hidden { opacity: 0; }
+  .panel {
+    width: var(--w); max-width: 100%; box-sizing: border-box;
+    background: var(--panel-bg); padding: var(--panel-pad); border-radius: var(--panel-r);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .text { text-shadow: var(--outline); }
+  .title-row { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: var(--title-size); }
+  .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .badge {
+    flex: none; font-size: .7em; padding: .1em .5em; border-radius: .3em; background: #e0243a; color: #fff;
+    letter-spacing: .05em; text-shadow: none;
+  }
+  .badge.premiere { background: #3b6cf3; }
+  .badge.upcoming { background: #777; }
+  .badge.ad { background: #f0b400; color: #222; }
+  .time-row { display: flex; align-items: baseline; gap: 14px; font-size: var(--time-size); font-variant-numeric: tabular-nums; }
+  .icon { width: .8em; height: .8em; flex: none; align-self: center; filter: drop-shadow(var(--icon-shadow, 0 0 0 transparent)); }
+  .icon svg { width: 100%; height: 100%; fill: currentColor; display: block; }
+  .sep, .dur { color: var(--sub); }
+  .remain { color: var(--sub); font-size: .7em; margin-left: auto; }
+  .status { color: var(--sub); font-size: .55em; }
+  .bar { position: relative; height: var(--bar-h); border-radius: var(--bar-r); background: var(--bar-bg); }
+  .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: var(--bar-r); background: var(--bar-fill); }
+  .knob {
+    position: absolute; top: 50%; width: calc(var(--bar-h) * 1.8); height: calc(var(--bar-h) * 1.8);
+    border-radius: 50%; background: #fff; transform: translate(-50%, -50%); left: 0;
+    box-shadow: 0 0 6px rgba(0,0,0,.5);
+  }
+  .bar.square .knob { border-radius: 2px; width: calc(var(--bar-h) * 0.8); height: calc(var(--bar-h) * 2); }
+  /* compact: 時間とバーを1行に */
+  #root.layout-compact .row2 { display: flex; align-items: center; gap: 16px; }
+  #root.layout-compact .row2 .time-row { flex: none; }
+  #root.layout-compact .row2 .bar { flex: 1; }
+  #root.layout-compact .remain { margin-left: 0; }
+  #root.layout-stack .row2 { display: flex; flex-direction: column; gap: 10px; }
+  .gone { display: none !important; }
+</style>
+<style id="custom-css"></style>
+</head>
+<body>
+<div id="root" class="align-left layout-stack">
+  <div class="panel">
+    <div class="title-row text" id="titleRow">
+      <span class="badge gone" id="badge"></span>
+      <span class="title" id="title"></span>
+    </div>
+    <div class="row2">
+      <div class="time-row text" id="timeRow">
+        <span class="icon" id="icon"></span>
+        <span class="cur" id="cur">0:00</span>
+        <span class="sep" id="sep">/</span>
+        <span class="dur" id="dur">0:00</span>
+        <span class="status" id="status"></span>
+        <span class="remain" id="remain"></span>
+      </div>
+      <div class="bar" id="bar"><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div>
+    </div>
+  </div>
+</div>
+<script src="/shared/client.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const root = $('root');
+  let config = null;
+  let playback = null;
+
+  if (WPO.isPreview && WPO.params.get('bg') !== 'none') document.body.classList.add('preview-bg');
+
+  const ICONS = {
+    playing: '<svg viewBox="0 0 24 24"><path d="M6 4l15 8-15 8z"/></svg>',
+    paused: '<svg viewBox="0 0 24 24"><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>',
+    buffering: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/></svg>',
+    ended: '<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg>',
+    ad: '<svg viewBox="0 0 24 24"><path d="M6 4l15 8-15 8z"/></svg>',
+    upcoming: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm1 5v5.4l4 2.4-1 1.7-5-3V7z"/></svg>',
+    idle: '<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg>',
+  };
+  let lastIcon = '';
+
+  function outlineShadow(width, color, shadow) {
+    const parts = [];
+    if (width > 0) {
+      const steps = 16;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        parts.push(`${(Math.cos(a) * width).toFixed(2)}px ${(Math.sin(a) * width).toFixed(2)}px 0 ${color}`);
+      }
+    }
+    if (shadow) parts.push('0 3px 8px rgba(0,0,0,.6)');
+    return parts.length ? parts.join(',') : 'none';
+  }
+
+  function applyConfig() {
+    const c = config.info;
+    const s = root.style;
+    s.setProperty('--w', c.width + 'px');
+    s.setProperty('--font', c.fontFamily);
+    s.setProperty('--weight', c.fontWeight);
+    s.setProperty('--title-size', c.titleSize + 'px');
+    s.setProperty('--time-size', c.timeSize + 'px');
+    s.setProperty('--text', c.textColor);
+    s.setProperty('--sub', c.subTextColor);
+    s.setProperty('--outline', outlineShadow(c.outlineWidth, c.outlineColor, c.shadow));
+    s.setProperty('--icon-shadow', c.outlineWidth > 0 ? `0 0 ${c.outlineWidth}px ${c.outlineColor}` : '0 0 0 transparent');
+    const b = c.bar;
+    s.setProperty('--bar-h', b.height + 'px');
+    s.setProperty('--bar-r', b.shape === 'square' ? '0px' : b.shape === 'rounded' ? Math.min(6, b.height / 3) + 'px' : b.height / 2 + 'px');
+    s.setProperty('--bar-fill', b.gradient ? `linear-gradient(90deg, ${b.color}, ${b.color2})` : b.color);
+    s.setProperty('--bar-bg', WPO.rgba(b.bgColor, b.bgOpacity));
+    $('bar').classList.toggle('square', b.shape === 'square');
+    $('knob').classList.toggle('gone', !b.knob);
+    const pnl = c.panel;
+    s.setProperty('--panel-bg', pnl.enabled ? WPO.rgba(pnl.color, pnl.opacity) : 'transparent');
+    s.setProperty('--panel-pad', pnl.enabled ? pnl.padding + 'px' : '0px');
+    s.setProperty('--panel-r', pnl.radius + 'px');
+    root.className = `align-${c.align} layout-${c.layout}`;
+    if (!WPO.isPreview) document.body.style.background = c.pageBackground || 'transparent';
+    $('custom-css').textContent = c.customCss || '';
+    render();
+  }
+
+  function render() {
+    if (!config) return;
+    const c = config.info;
+    const L = c.labels;
+    const now = Date.now();
+    let pb = playback;
+    const usingDemo = WPO.isPreview && (!pb || !pb.connected);
+    if (usingDemo) pb = WPO.demoPlayback(now);
+
+    if (!pb || !pb.connected) {
+      root.classList.toggle('hidden', !!c.hideWhenNoSource);
+      $('title').textContent = L.noSource;
+      $('badge').classList.add('gone');
+      setIcon('idle', c);
+      $('cur').textContent = '--:--';
+      $('sep').classList.toggle('gone', !c.show.duration);
+      $('dur').textContent = '--:--';
+      $('dur').classList.toggle('gone', !c.show.duration);
+      $('remain').textContent = '';
+      $('status').textContent = '';
+      $('fill').style.width = '0%';
+      $('knob').style.left = '0%';
+      $('bar').classList.toggle('gone', !c.show.progress);
+      $('titleRow').classList.toggle('gone', !c.show.title);
+      $('cur').classList.toggle('gone', !c.show.current);
+      return;
+    }
+    root.classList.remove('hidden');
+
+    const pos = WPO.currentPosition(pb, now);
+    const dur = pb.duration;
+    const hasDur = Number.isFinite(dur) && dur > 0;
+    const forceH = hasDur && dur >= 3600;
+
+    // タイトル行
+    $('titleRow').classList.toggle('gone', !c.show.title && !c.show.state);
+    $('title').classList.toggle('gone', !c.show.title);
+    $('title').textContent = pb.title || '';
+    let badge = '';
+    let badgeCls = '';
+    if (pb.status === 'ad') { badge = L.ad; badgeCls = 'ad'; }
+    else if (pb.status === 'upcoming') { badge = L.upcoming; badgeCls = 'upcoming'; }
+    else if (pb.kind === 'premiere') { badge = L.premiere; badgeCls = 'premiere'; }
+    else if (pb.kind === 'live') { badge = L.live; badgeCls = 'live'; }
+    $('badge').textContent = badge;
+    $('badge').className = 'badge ' + badgeCls + (badge && c.show.state ? '' : ' gone');
+
+    // 時間行
+    setIcon(pb.status, c);
+    const statusLabel = { paused: L.paused, buffering: L.buffering, ended: L.ended }[pb.status] || '';
+    if (pb.status === 'upcoming' && pb.scheduledStart) {
+      $('cur').textContent = '開始まで ' + WPO.formatTime(Math.max(0, (pb.scheduledStart - now) / 1000));
+      $('cur').classList.toggle('gone', !c.show.current);
+      $('sep').classList.add('gone');
+      $('dur').classList.add('gone');
+      $('remain').textContent = '';
+      $('status').textContent = '';
+      $('bar').classList.add('gone');
+      return;
+    }
+    const before = pos < 0; // プレミア公開のカウントダウン中など
+    $('cur').textContent = before ? '開始まで ' + WPO.formatTime(-pos, forceH) : WPO.formatTime(pos, forceH);
+    $('cur').classList.toggle('gone', !c.show.current);
+    $('sep').classList.toggle('gone', !(c.show.current && c.show.duration && hasDur && !before));
+    $('dur').classList.toggle('gone', !(c.show.duration && hasDur && !before));
+    $('dur').textContent = hasDur ? WPO.formatTime(dur, forceH) : '';
+    $('remain').classList.toggle('gone', !(c.show.remaining && hasDur));
+    $('remain').textContent = hasDur ? '残り ' + WPO.formatTime(Math.max(0, dur - Math.max(0, pos)), forceH) : '';
+    $('status').classList.toggle('gone', !c.show.state || !statusLabel);
+    $('status').textContent = statusLabel;
+    $('timeRow').classList.toggle('gone', !c.show.current && !c.show.duration && !c.show.remaining && !c.show.state);
+
+    // プログレスバー（総再生時間が分からないときは隠す）
+    $('bar').classList.toggle('gone', !(c.show.progress && hasDur));
+    const ratio = hasDur ? Math.max(0, Math.min(1, pos / dur)) : 0;
+    $('fill').style.width = (ratio * 100).toFixed(3) + '%';
+    $('knob').style.left = (ratio * 100).toFixed(3) + '%';
+  }
+
+  function setIcon(status, c) {
+    const key = ICONS[status] ? status : 'paused';
+    $('icon').classList.toggle('gone', !c.show.state);
+    if (key !== lastIcon) {
+      $('icon').innerHTML = ICONS[key];
+      lastIcon = key;
+    }
+  }
+
+  function frame() {
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  WPO.connect({
+    role: 'viewer',
+    onMessage(msg) {
+      if (msg.type === 'config') {
+        config = msg.data;
+        applyConfig();
+      } else if (msg.type === 'playback') {
+        playback = msg.data;
+      }
+    },
+    onClose() {
+      playback = null;
+    },
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

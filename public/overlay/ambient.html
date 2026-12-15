@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Watch Party Overlay - アンビエントライト</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body.preview-bg { background: #111; }
+  #light { position: absolute; inset: 0; }
+  #frame { position: absolute; display: none; }
+</style>
+</head>
+<body>
+<div id="light"></div>
+<div id="frame"></div>
+<script src="/shared/client.js"></script>
+<script>
+(() => {
+  const light = document.getElementById('light');
+  const frameEl = document.getElementById('frame');
+  const KEYS = ['all', 'top', 'bottom', 'left', 'right', 'center', 'topLeft', 'topRight', 'bottomLeft', 'bottomRight'];
+
+  let config = null;
+  let playback = null;
+  let target = null; // 最新の色
+  let targetAt = 0;
+  const cur = {}; // 平滑化後の色（float）
+  for (const k of KEYS) cur[k] = [0, 0, 0];
+  let presence = 0; // 0..1 フェードイン・アウト
+  let last = performance.now();
+
+  if (WPO.isPreview) document.body.classList.add('preview-bg');
+
+  function adjust(rgb, amb) {
+    let [r, g, b] = rgb;
+    if (amb.saturation !== 1) {
+      const [h, s, l] = WPO.rgbToHsl(r, g, b);
+      [r, g, b] = WPO.hslToRgb(h, Math.max(0, Math.min(1, s * amb.saturation)), l);
+    }
+    const k = amb.brightness;
+    return [Math.min(255, r * k), Math.min(255, g * k), Math.min(255, b * k)].map((v) => Math.round(v));
+  }
+
+  const C = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(200, now - last);
+    last = now;
+    if (!config) return;
+    const amb = config.ambient;
+
+    const demo = WPO.isPreview && (!target || Date.now() - targetAt > 2000);
+    const src = demo ? WPO.demoColors() : target;
+    const fresh = demo || (target && Date.now() - targetAt < 3000);
+    const active = amb.enabled && fresh;
+
+    // 色の平滑化（指数移動平均）
+    const tau = Math.max(1, amb.smoothing);
+    const alpha = 1 - Math.exp(-dt / tau);
+    if (src) {
+      for (const k of KEYS) {
+        const t = src[k] || src.all;
+        if (!t) continue;
+        for (let i = 0; i < 3; i++) cur[k][i] += (t[i] - cur[k][i]) * alpha;
+      }
+    }
+    // 有効・無効やデータ途切れはゆっくりフェード
+    const pAlpha = 1 - Math.exp(-dt / 500);
+    presence += ((active ? 1 : 0) - presence) * pAlpha;
+
+    let dim = 1;
+    const pb = demo ? null : playback;
+    if (pb && pb.connected && (pb.status === 'paused' || pb.status === 'ended')) dim = amb.pausedDim;
+    const a = amb.intensity * presence * dim;
+
+    if (a < 0.002) {
+      light.style.background = 'transparent';
+      frameEl.style.display = 'none';
+      return;
+    }
+
+    const col = {};
+    for (const k of KEYS) col[k] = adjust(cur[k], amb);
+
+    if (amb.mode === 'full') {
+      frameEl.style.display = 'none';
+      light.style.background = `radial-gradient(ellipse at center, ${C(col.center, a * 0.8)} 0%, ${C(col.all, a)} 100%)`;
+    } else if (amb.mode === 'frame') {
+      light.style.background = 'transparent';
+      const f = amb.frame;
+      const g = f.glow;
+      const o = g / 3;
+      frameEl.style.display = 'block';
+      frameEl.style.left = f.x + '%';
+      frameEl.style.top = f.y + '%';
+      frameEl.style.width = f.width + '%';
+      frameEl.style.height = f.height + '%';
+      frameEl.style.borderRadius = f.radius + 'px';
+      frameEl.style.boxShadow = [
+        `0 ${-o}px ${g}px ${g / 4}px ${C(col.top, a)}`,
+        `0 ${o}px ${g}px ${g / 4}px ${C(col.bottom, a)}`,
+        `${-o}px 0 ${g}px ${g / 4}px ${C(col.left, a)}`,
+        `${o}px 0 ${g}px ${g / 4}px ${C(col.right, a)}`,
+      ].join(',');
+    } else {
+      frameEl.style.display = 'none';
+      const sp = amb.spread;
+      const edge = (dir, rgb) =>
+        `linear-gradient(${dir}, ${C(rgb, a)} 0%, ${C(rgb, a * 0.5)} ${(sp * 0.35).toFixed(1)}%, ${C(rgb, a * 0.15)} ${(sp * 0.7).toFixed(1)}%, ${C(rgb, 0)} ${sp}%)`;
+      const corner = (pos, rgb) => `radial-gradient(circle at ${pos}, ${C(rgb, a * 0.6)} 0%, ${C(rgb, 0)} ${sp * 0.8}vmax)`;
+      light.style.background = [
+        corner('0 0', col.topLeft),
+        corner('100% 0', col.topRight),
+        corner('0 100%', col.bottomLeft),
+        corner('100% 100%', col.bottomRight),
+        edge('to bottom', col.top),
+        edge('to top', col.bottom),
+        edge('to right', col.left),
+        edge('to left', col.right),
+      ].join(',');
+    }
+  }
+
+  function applyConfig() {
+    if (!WPO.isPreview) document.body.style.background = config.ambient.pageBackground || 'transparent';
+  }
+
+  WPO.connect({
+    role: 'viewer',
+    onMessage(msg) {
+      if (msg.type === 'config') {
+        config = msg.data;
+        applyConfig();
+      } else if (msg.type === 'colors') {
+        target = msg.data;
+        targetAt = Date.now();
+      } else if (msg.type === 'playback') {
+        playback = msg.data;
+      }
+    },
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

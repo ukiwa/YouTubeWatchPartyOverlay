@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Watch Party Overlay",
+  "version": "0.1.0",
+  "description": "YouTubeの再生状況と色情報（映像そのものではない）をローカルのオーバーレイサーバーへ送ります。",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "YouTube Watch Party Overlay" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["page-probe.js"],
+      "run_at": "document_idle",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["sampler.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

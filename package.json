@@ -1,0 +1,18 @@
+{
+  "name": "youtube-watch-party-overlay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Customizable YouTube watch party overlay for OBS Studio.",
+  "license": "MIT",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "start:open": "node server/server.js --open"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}
